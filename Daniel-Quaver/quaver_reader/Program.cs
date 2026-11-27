@@ -5,7 +5,9 @@
 // plain memory reads. Chains (names from Quaver develop / Wobble / Quaver.API):
 //
 //   map    MapManager.<Selected>k__BackingField (Bindable<Map>) -> _value (Map)
-//            -> <Directory>k__BackingField, <Path>k__BackingField, <Md5Checksum>k__BackingField, <Mode>k__BackingField
+//            -> <Directory>k__BackingField, <Path>k__BackingField, <Md5Checksum>k__BackingField, <Mode>k__BackingField,
+//               <Game>k__BackingField (0 Quaver, 1 osu!, 2 Etterna)
+//   osu!   MapManager.<OsuSongsFolder>k__BackingField: where osu! maps' Directory lives
 //   rate   AudioEngine.<Track>k__BackingField (AudioTrack) -> _rate (float)
 //   screen GameBase._game (QuaverGame) -> <CurrentScreen>k__BackingField
 //   time   if the screen is a GameplayScreen: <Timing>k__BackingField -> <Time>k__BackingField (double ms)
@@ -109,6 +111,7 @@ sealed class QuaverMemory : IDisposable
     readonly IMemory mem;
 
     readonly ulong selectedSlot;
+    readonly ulong osuSongsSlot;
     readonly ulong trackSlot;
     readonly ulong gameSlot;
 
@@ -126,6 +129,9 @@ sealed class QuaverMemory : IDisposable
             runtime = target.ClrVersions[0].CreateRuntime();
 
             selectedSlot = StaticSlot("Quaver.Shared.Database.Maps.MapManager", "<Selected>k__BackingField");
+            // where Quaver finds osu! maps (osu!/Songs/, or BeatmapDirectory from osu!'s cfg); optional
+            try { osuSongsSlot = StaticSlot("Quaver.Shared.Database.Maps.MapManager", "<OsuSongsFolder>k__BackingField"); }
+            catch { osuSongsSlot = 0; }
             trackSlot = StaticSlot("Quaver.Shared.Audio.AudioEngine", "<Track>k__BackingField");
             gameSlot = StaticSlot("Wobble.GameBase", "_game");
 
@@ -218,9 +224,10 @@ sealed class QuaverMemory : IDisposable
         return off < 0 ? 0 : mem.Ptr(obj + (ulong)off);
     }
 
-    string StringField(ulong obj, string field)
+    string StringField(ulong obj, string field) => StringAt(PtrField(obj, field));
+
+    string StringAt(ulong s)
     {
-        ulong s = PtrField(obj, field);
         if (s == 0) return null;
         // .NET string (64-bit): MethodTable, int32 length at +8, UTF-16 chars from +12
         int len = mem.I32(s + 8);
@@ -239,7 +246,7 @@ sealed class QuaverMemory : IDisposable
 
             // selected map (also while just hovering in song select)
             string dir = null, path = null, md5 = null;
-            int mode = 0;
+            int mode = 0, game = 0;
             ulong bindable = mem.Ptr(selectedSlot);
             ulong map = PtrField(bindable, "_value");
             if (map != 0)
@@ -249,7 +256,11 @@ sealed class QuaverMemory : IDisposable
                 md5 = StringField(map, "<Md5Checksum>k__BackingField");
                 int mo = Offset(map, "<Mode>k__BackingField");
                 if (mo >= 0) mode = mem.I32(map + (ulong)mo);
+                // MapGame: 0 Quaver, 1 osu!, 2 Etterna
+                int go = Offset(map, "<Game>k__BackingField");
+                if (go >= 0) game = mem.I32(map + (ulong)go);
             }
+            string osuSongs = osuSongsSlot != 0 ? StringAt(mem.Ptr(osuSongsSlot)) : null;
 
             // rate: ModManager sets the selected speed mod on the audio track
             double rate = 1.0;
@@ -268,8 +279,8 @@ sealed class QuaverMemory : IDisposable
             string screen = null;
             bool gameplay = false, paused = false;
             double time = 0;
-            ulong game = mem.Ptr(gameSlot);
-            ulong scr = PtrField(game, "<CurrentScreen>k__BackingField");
+            ulong gameObj = mem.Ptr(gameSlot);
+            ulong scr = PtrField(gameObj, "<CurrentScreen>k__BackingField");
             ClrType st = TypeOfObject(scr);
             if (st != null)
             {
@@ -288,7 +299,7 @@ sealed class QuaverMemory : IDisposable
                 }
             }
 
-            return Json.Snapshot(dir, path, md5, mode, rate, screen, gameplay, time, paused);
+            return Json.Snapshot(dir, path, md5, mode, game, osuSongs, rate, screen, gameplay, time, paused);
         }
         catch (Exception e) when (!(e is OutOfMemoryException))
         {
@@ -423,13 +434,15 @@ static class Json
     public static string Status(string status, string message) =>
         $"{{\"ok\":false,\"status\":{Str(status)},\"message\":{Str(message)}}}";
 
-    public static string Snapshot(string dir, string path, string md5, int mode, double rate,
-                                  string screen, bool gameplay, double time, bool paused) =>
+    public static string Snapshot(string dir, string path, string md5, int mode, int game, string osuSongs,
+                                  double rate, string screen, bool gameplay, double time, bool paused) =>
         "{\"ok\":true" +
         ",\"directory\":" + Str(dir) +
         ",\"path\":" + Str(path) +
         ",\"md5\":" + Str(md5) +
         ",\"mode\":" + mode.ToString(CultureInfo.InvariantCulture) +
+        ",\"game\":" + game.ToString(CultureInfo.InvariantCulture) +
+        ",\"osu_songs\":" + Str(osuSongs) +
         ",\"rate\":" + Num(rate) +
         ",\"screen\":" + Str(screen) +
         ",\"gameplay\":" + Bool(gameplay) +
