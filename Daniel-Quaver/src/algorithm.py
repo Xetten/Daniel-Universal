@@ -7,6 +7,7 @@ import sys
 
 import numpy as np
 import dan_scale
+import osu_map_parser
 import qua_parser
 
 BASE_DIR = os.path.dirname(__file__)
@@ -66,14 +67,20 @@ def _apply_rate(t, rate):
 
 
 def preprocess_file(file_path, rate):
-    """Read notes of a .qua as (column, head, tail) with the rate applied; tail is -1 for a tap."""
-    qua = qua_parser.parse(file_path)
+    """Read notes of a .qua (or an osu! .osu that Quaver loads) as (column, head, tail)
+    with the rate applied; tail is -1 for a tap."""
+    if file_path.lower().endswith(".osu"):
+        parsed = osu_map_parser.parse(file_path)
+        keys = osu_map_parser.key_count(parsed)
+    else:
+        parsed = qua_parser.parse(file_path)
+        keys = qua_parser.key_count(parsed)
     note_seq = [
         (k, _apply_rate(h, rate), _apply_rate(t, rate) if t >= 0 else -1)
-        for k, h, t in qua.notes
+        for k, h, t in parsed.notes
     ]
     note_seq.sort(key=lambda n: (n[1], n[0]))
-    return qua_parser.key_count(qua), note_seq
+    return keys, note_seq
 
 
 # --- XDC1 ---
