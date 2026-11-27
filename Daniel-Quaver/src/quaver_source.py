@@ -395,6 +395,12 @@ class QuaverReader:
             "paused": False,
         }
 
+    def _songs_for_game(self, m):
+        """Folder the map's Directory is relative to: Quaver's songs, or osu!'s for osu! maps."""
+        if m.get("game") == MAP_GAME_OSU:
+            return m.get("osu_songs") or _osu_songs_from_cfg(self.game_dir) or ""
+        return self.songs or ""
+
     def _read_memory(self, m):
         """Snapshot from quaver_reader: the hovered map, the real rate and the real song clock."""
         sel = (m.get("directory"), m.get("path"))
@@ -408,7 +414,7 @@ class QuaverReader:
             songs = ""
         else:
             folder, file = sel
-            songs = self.songs or ""
+            songs = self._songs_for_game(m)
 
         screen = (m.get("screen") or "").rsplit(".", 1)[-1]
         if screen != self.screen:
@@ -431,6 +437,45 @@ class QuaverReader:
             "realtime": True,
             "paused": bool(m.get("gameplay") and m.get("paused")),
         }
+
+
+MAP_GAME_QUAVER = 0
+MAP_GAME_OSU = 1
+MAP_GAME_ETTERNA = 2
+
+
+def _osu_songs_from_cfg(game_dir):
+    """Same rule as Quaver: <folder of OsuDbPath>/Songs, or BeatmapDirectory from osu!.<user>.cfg."""
+    db_path = None
+    try:
+        with open(os.path.join(game_dir, "quaver.cfg"), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                key, sep, v = line.partition("=")
+                if sep and key.strip() == "OsuDbPath" and v.strip():
+                    db_path = v.strip()
+                    break
+    except (OSError, TypeError):
+        return None
+    if not db_path:
+        return None
+    osu_dir = os.path.dirname(db_path)
+    songs = os.path.join(osu_dir, "Songs")
+    try:
+        cfgs = [
+            os.path.join(osu_dir, f) for f in os.listdir(osu_dir)
+            if f.lower().startswith("osu!.") and f.lower().endswith(".cfg") and f.lower() != "osu!.cfg"
+        ]
+        if cfgs:
+            with open(max(cfgs, key=os.path.getmtime), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    key, sep, v = line.partition("=")
+                    if sep and key.strip() == "BeatmapDirectory" and v.strip():
+                        d = v.strip()
+                        songs = d if os.path.isabs(d) else os.path.join(osu_dir, d)
+                        break
+    except OSError:
+        pass
+    return songs
 
 
 def _mem_rate(m):
