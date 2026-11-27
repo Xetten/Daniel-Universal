@@ -91,6 +91,7 @@ dotnet run --project quaver_reader -- --once
 - LeoBlackMT, for the [VSRG Dan Estimation Benchmark](https://benchmark.leoblack.top)
 - The Quaver team, for Quaver (MPL-2.0), the `.qua` format and `quaver.db`
 - Microsoft, for ClrMD
+- Vibecoded By Xetten :sunglasses:
 
 ## License
 
