@@ -751,17 +751,17 @@ def calculation_loop():
 
         mp, rate, ln = state
 
-        if not mp or not os.path.exists(mp):
-            time.sleep(0.1)
-            continue
-
-        if state == last_state:
+        if not mp or state == last_state:
             time.sleep(0.1)
             continue
 
         try:
             loading = True
             loading_step = 0
+
+            if not os.path.exists(mp):
+                # say so instead of waiting forever (e.g. an osu!/Etterna map whose folder moved)
+                raise FileNotFoundError(f"map file not found: {mp}")
 
             rating, times, strain, details = algorithm.calculate(mp, rate, ln)
 
