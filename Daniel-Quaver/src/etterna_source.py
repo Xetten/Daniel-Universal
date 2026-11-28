@@ -1,11 +1,11 @@
 """Follow Etterna through a small Lua bridge that Daniel installs into the game.
 
 Etterna has no API and its memory layout changes between builds, but its themes run Lua, so
-Daniel adds an actor to the _fallback theme's ScreenSyncOverlay (an overlay that is on top of
-every screen, in every theme that falls back to _fallback). The actor writes the selected song
-file, chart, rate, song time and screen to Save/daniel_bridge.txt twenty times a second.
+Daniel adds an actor to the _fallback theme's system layer (on top of every screen, in every
+theme). The actor writes the selected song file, chart, rate, song time and screen to
+Save/daniel_bridge.txt twenty times a second.
 
-The original overlay file is kept next to it as "<name>.daniel-backup". Etterna loads theme
+The original layer file is kept next to it as "<name>.daniel-backup". Etterna loads theme
 files when it starts, so the bridge works from the next start after it is installed.
 """
 
@@ -17,16 +17,21 @@ import time
 
 IS_WINDOWS = sys.platform == "win32"
 
-OVERLAY = os.path.join("Themes", "_fallback", "BGAnimations", "ScreenSyncOverlay overlay.lua")
+# The system layer is updated on every screen. (Bridge v1 lived in ScreenSyncOverlay, which
+# Etterna only updates in gameplay, so the song select showed nothing.) Themes are told not to
+# replace this file, so the _fallback copy is the one that runs.
+LAYER_NAME = "ScreenSystemLayer error.lua"
+LAYER = os.path.join("Themes", "_fallback", "BGAnimations", LAYER_NAME)
+OLD_OVERLAY = os.path.join("Themes", "_fallback", "BGAnimations", "ScreenSyncOverlay overlay.lua")
+BACKUP_SUFFIX = ".daniel-backup"
 BRIDGE_FILE = "daniel_bridge.txt"
 MARK_BEGIN = "-- DANIEL-BRIDGE BEGIN"
 MARK_END = "-- DANIEL-BRIDGE END"
-BRIDGE_VERSION = "1"
+BRIDGE_VERSION = "2"
 # the bridge writes at least every half second; older than this means it is not running
 STALE_S = 3.0
 
-BRIDGE_LUA = MARK_BEGIN + " v" + BRIDGE_VERSION + """ (added by Daniel; delete up to END to remove)
-    Def.ActorFrame {
+BRIDGE_ACTOR = """    Def.ActorFrame {
         Name = "DanielBridge",
         InitCommand = function(self)
             local last, last_write = "", 0
@@ -67,7 +72,7 @@ BRIDGE_LUA = MARK_BEGIN + " v" + BRIDGE_VERSION + """ (added by Daniel; delete u
             self:SetUpdateFunctionInterval(0.05)
         end,
     },
-    """ + MARK_END + "\n"
+"""
 
 
 # --- Finding Etterna ---
@@ -154,30 +159,73 @@ def find_etterna_dir(exe_path=None):
     return None
 
 
-def install_bridge(game_dir):
-    """Add the bridge to the overlay. Returns "ok" (already there), "installed" or an error."""
-    path = os.path.join(game_dir, OVERLAY)
+def _read(path):
+    with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+        return fh.read()
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+
+
+def _remove_old_bridge(game_dir):
+    """Take bridge v1 out of ScreenSyncOverlay. Returns True if the file changed."""
+    path = os.path.join(game_dir, OLD_OVERLAY)
     try:
-        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-            text = fh.read()
+        text = _read(path)
+    except OSError:
+        return False
+    if MARK_BEGIN not in text:
+        return False
+    text = re.sub(r"[ \t]*" + re.escape(MARK_BEGIN) + r".*?" + re.escape(MARK_END) + r"\r?\n?", "", text, flags=re.S)
+    try:
+        _write(path, text)
+        if os.path.exists(path + BACKUP_SUFFIX):
+            os.remove(path + BACKUP_SUFFIX)
+    except OSError as e:
+        print(f"[Etterna] Could not remove the old bridge from {path}: {e}")
+        return False
+    return True
+
+
+def install_bridge(game_dir):
+    """Add the bridge to the system layer. Returns "ok" (already there), "installed" or an error."""
+    moved = _remove_old_bridge(game_dir)
+    path = os.path.join(game_dir, LAYER)
+    backup = path + BACKUP_SUFFIX
+    try:
+        text = _read(path)
     except OSError as e:
         return f"cannot read {path}: {e}"
     if MARK_BEGIN + " v" + BRIDGE_VERSION in text:
-        return "ok"
+        return "installed" if moved else "ok"
     if MARK_BEGIN in text:
-        # an older bridge: take it out first
-        text = re.sub(re.escape(MARK_BEGIN) + r".*?" + re.escape(MARK_END) + r"\r?\n?", "", text, flags=re.S)
-    m = re.search(r"return\s+Def\.ActorFrame\s*\{[ \t]*\r?\n", text)
-    if not m:
-        return "the overlay file has an unknown layout"
-    backup = path + ".daniel-backup"
+        # an older bridge: start again from the original file
+        try:
+            text = _read(backup)
+        except OSError as e:
+            return f"cannot read {backup}: {e}"
+    # the file ends with "return <actor>": return a frame holding that actor and the bridge
+    ms = list(re.finditer(r"(?m)^return\s+", text))
+    if not ms:
+        return "the system layer file has an unknown layout"
+    m = ms[-1]
+    original = text[m.end():].rstrip()
+    new = (
+        text[: m.start()]
+        + "local daniel_original_layer = " + original + "\n"
+        + MARK_BEGIN + " v" + BRIDGE_VERSION + " (added by Daniel; the original is in " + LAYER_NAME + BACKUP_SUFFIX + ")\n"
+        + "return Def.ActorFrame {\n"
+        + "    daniel_original_layer,\n"
+        + BRIDGE_ACTOR
+        + "}\n"
+        + MARK_END + "\n"
+    )
     try:
         if not os.path.exists(backup):
-            with open(backup, "w", encoding="utf-8", newline="") as fh:
-                fh.write(text)
-        new = text[: m.end()] + "    " + BRIDGE_LUA + text[m.end():]
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(new)
+            _write(backup, text)
+        _write(path, new)
     except OSError as e:
         return f"cannot write {path}: {e}"
     return "installed"
