@@ -31,7 +31,7 @@ if not exist "%VENV_DIR%\Scripts\python.exe" (
 )
 
 "%VENV_DIR%\Scripts\python.exe" -m pip install --upgrade pip >nul
-"%VENV_DIR%\Scripts\python.exe" -m pip install pyinstaller numpy pillow
+"%VENV_DIR%\Scripts\python.exe" -m pip install pyinstaller numpy pillow websocket-client
 if errorlevel 1 exit /b 1
 
 set "ADD_DATA=--add-data src\xdc1.exe;."
