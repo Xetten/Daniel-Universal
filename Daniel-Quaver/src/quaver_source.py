@@ -1,6 +1,7 @@
-"""Follow Quaver from the files it writes: quaver.db (read-only) and Logs/runtime.log.
+"""Follow Quaver: from its memory through quaver_reader, or else from the files it writes,
+quaver.db (read-only) and Logs/runtime.log.
 
-Quaver has no tosu-style API, so nothing here touches the game's memory:
+Without quaver_reader:
 - the map is the most recently played one in quaver.db (Map.LastTimePlayed), or one the
   user opened by hand (O key in Daniel);
 - the rate comes from the mods of the latest saved score, or from the [ and ] keys;
@@ -409,9 +410,15 @@ class QuaverReader:
                 self.manual_path = None  # a new map was selected in Quaver
             self._mem_map = sel
 
+        chart = None
         if self.manual_path:
             folder, file = os.path.split(self.manual_path)
             songs = ""
+        elif m.get("game") == MAP_GAME_ETTERNA:
+            # Etterna maps: Path is the full path of the .sm, and the chart is picked by name
+            folder, file = os.path.split(m.get("path") or "")
+            songs = ""
+            chart = {"difficulty": m.get("difficulty")}
         else:
             folder, file = sel
             songs = self._songs_for_game(m)
@@ -431,6 +438,7 @@ class QuaverReader:
         return {
             "folders": {"songs": songs, "beatmap": folder},
             "files": {"beatmap": file},
+            "chart": chart,
             "beatmap": {"time": {"live": int(t)}},
             "play": {"mods": {"rate": _mem_rate(m)}},
             "screen": screen,
