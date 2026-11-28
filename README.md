@@ -1,69 +1,86 @@
-# Daniel
+# Daniel-Universal
 
-A real-time rice difficulty calculator for 4k osu!mania which runs on its own with osu!stable on Windows. osu!lazer and osu!stable on Linux need [tosu](https://tosu.app).
+**A real-time 4K rice dan calculator for Quaver, osu! and Etterna, in one program.**
 
-**[Download](https://github.com/TheBagelOfMan/Daniel/releases/latest)**
+Open Daniel-Universal, then open any of the three games. Daniel finds the game, follows the map
+you select and shows its dan, skillsets and a difficulty graph that moves with the song.
 
-## Requirements
-Windows 10/11. osu!stable works on its own. osu!lazer needs tosu running.
-Steps: download Daniel-v2.1.exe, run it next to osu!, select a map.
+**[Download Daniel-Universal.exe](https://github.com/Xetten/Daniel-Universal/releases/latest)**
+(Windows 10/11, nothing to install)
 
-## Usage
-Tab cycles through 3 views (compact, statistics, graph) and L toggles LN on or off.
-Dans run from 4th to Kappa with tiers of Low, Mid and High. Red lines on the graph are pauses.
-DT, HT, and lazer custom rates are all supported.
+| Game | What to do |
+|---|---|
+| **Quaver** | Nothing: it works on its own. Also reads osu! and Etterna maps loaded in Quaver. |
+| **osu!** (stable) | Nothing: it works on its own. |
+| **osu!lazer** | Run [tosu](https://tosu.app) too. |
+| **Etterna** | The first time, Daniel adds a small script to Etterna; **restart Etterna once**. |
 
-## How it works
-As of v2.0 the difficulty algorithm is [XDC1](https://github.com/TheBagelOfMan/xdc1) which is an algorithm built from the ground up for 4K osu!mania.
-XDC1 computes an overall difficulty, a strain against time graph and 7 unique skillsets (of which it shows the most relevant ones). It works by accurately modelling the different tapping techniques a player may use per hand such as using fingers, wrists or jittering and then adds hold and stamina strain on top. 
-The graph displayed on Daniel is the strain without the stamina included.
-The calculation happens when the map is selected so there should be little impact on performance.
+## Controls
 
-## Accuracy
-Daniel is now tested on LeoBlackMT's [VSRG Dan Estimation Benchmark](https://benchmark.leoblack.top) which compares an algorithm's rating with the labelled dan of each map. MAE (mean absolute error) is the average distance from the labelled dan so 0.17 means that Daniel is off by around a sixth of a dan on average. Note that on the site Daniel (v1) was not fitted to the scale properly and its actual results (excluding marathon courses) are below. On the site v2 is XDC1.
+| Key | Action |
+|---|---|
+| Tab | cycle compact / statistics / graph |
+| L | long notes on/off |
+| [ or - / ] or + | rate -/+ 0.05x (Quaver, only when the memory reader can't run) |
+| R | rate back to automatic (Quaver) |
+| O | open a `.qua`, `.osu`, `.sm` or `.ssc` by hand (Quaver) |
 
-Daniel is built primarily for 4K rice from Alpha to Theta so the set I've measured them on is: rice maps with a labelled dan of 10.5 to 18.5 (11 to 19 in Daniel's scale) excluding marathon courses.
+Dans run from 4th to Kappa, with Low, Mid and High tiers. Red lines on the graph are pauses.
+Rates (DT, HT, custom rates, Etterna and Quaver rates) are followed automatically.
+XDC1 is 4K only: other key counts show "Invalid Beatmap".
 
-| 4K rice, Alpha to Theta (10.5 to 18.5), excluding marathon courses | Daniel v1 | Daniel v2 (XDC1) |
-|---|---|---|
-| MAE | 0.230 | **0.174** |
-| Within 0.2 of the labelled dan | 58% | **68%** |
-| Within half a dan | 90% | **95%** |
-| Within a full dan | 98% | **99.6%** |
+## How it follows each game
 
-Both versions were scored on the same 1,115 maps. XDC1's official result on this set is 0.173 MAE and 0.180 across all rated rice maps. As of November 2026 it is the lowest rice MAE on the benchmark by a decent margin.
+Daniel checks for the games in this order and uses the first one it finds: tosu, Quaver, osu!stable,
+Etterna.
 
-### Please note
-- Marathon dan courses are overrated due to the stamina model. Daniel is intended for individual maps and not courses.
-- Long notes are deliberately not fitted to the benchmark's LN scale as I believe other algorithms tend to rate LNs too high.
+- **Quaver** has no API, so a small helper (`quaver_reader`) reads Quaver's memory **read-only**
+  with Microsoft's ClrMD. Quaver is open source, so it finds fields by name: the selected map (also
+  while you scroll), the rate, the screen, the song time and pause. If that fails, Daniel falls back
+  to `quaver.db` and `Logs/runtime.log` (last played map, estimated time).
+- **osu!stable** is read from memory (the approach from LeoBlackMT's osumania map analyser).
+  **osu!lazer** and Linux go through tosu.
+- **Etterna** runs theme Lua, so Daniel adds an actor to
+  `Themes/_fallback/BGAnimations/ScreenSystemLayer error.lua` that writes the selected song, chart,
+  rate and song time to `Save/daniel_bridge.txt`. The original file is kept as
+  `ScreenSystemLayer error.lua.daniel-backup`; copy it back to remove the script.
+
+Memory reading only reads, like tosu. Even so, check with each game's team whether tools like this
+are fine before using them on an online account.
+
+## How the difficulty is calculated
+
+The algorithm is [XDC1](https://github.com/TheBagelOfMan/xdc1) by TheBagelOfMan, built from the
+ground up for 4K. It computes an overall difficulty, a strain graph and 7 skillsets (Daniel shows
+the most relevant ones) by modelling how each hand may tap (fingers, wrists, jitter), then adds
+hold and stamina strain. The graph is the strain without stamina. The calculation runs when the map
+is selected, so it has little effect on game performance.
+
+On LeoBlackMT's [VSRG Dan Estimation Benchmark](https://benchmark.leoblack.top), on 1,115 4K rice
+maps from Alpha to Theta (excluding marathon courses), XDC1 has a mean error of 0.174 dan: 68% of
+maps within 0.2 of their dan, 95% within half a dan. Marathon courses are overrated (stamina), and
+long notes are not fitted to the benchmark's LN scale on purpose.
 
 ## Building from source
-### Windows
-Needs Python 3 and the [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (C++ workload).
+
+Needs Python 3, the [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+(C++ workload) and the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) for
+`quaver_reader`.
 
 ```bat
 build_windows.bat
 ```
-This builds XDC1 then packages Daniel into `dist\Daniel.exe`.
 
-### XDC1
-The difficulty algorithm XDC1 is a C++ program in `xdc1/`. On Windows, `build_xdc1.bat` builds `src/xdc1.exe` with MSVC 2022. On Linux, `build_linux.sh` builds `src/xdc1` with g++. Set `XDC1_BIN_PATH` to use a binary from somewhere else if needed.
-
-### Linux build
-Use `build_linux.sh` to create a Linux binary:
-
-```bash
-./build_linux.sh
-```
-
-This installs dependencies in a Python venv and outputs `dist/Daniel-linux`. If g++ is missing, set `XDC1_BIN_PATH` at runtime to a Linux-compatible `xdc1` executable. On Linux/macOS it will use Wine if only `src/xdc1.exe` is available.
-
-The Linux build of v2.0 hasn't been tested yet.
+Output: `dist\Daniel-Universal.exe`. Every push to `main` also builds it on GitHub Actions and
+publishes it as a release.
 
 ## Credits
-- TheBagelOfMan
+
+- TheBagelOfMan, for [Daniel](https://github.com/TheBagelOfMan/Daniel) and XDC1
+- LeoBlackMT, for the benchmark and the osu! memory reading approach
 - [tosu](https://tosu.app) (KotRik, Cherry)
-- LeoBlackMT, for [VSRG Dan Estimation Benchmark](https://github.com/LeoBlackMT/VSRG-DanEstimation-Benchmark) and the osu! memory reading approach from [osumania map analyser](https://github.com/LeoBlackMT/osumania_map_analyser)
+- The Quaver team, for Quaver (MPL-2.0) and its formats; the Etterna team, for Etterna
+- Microsoft, for ClrMD
 
 ## License
 
