@@ -227,7 +227,7 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
 
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
-root.title("Daniel (Quaver / osu! / Etterna)")
+root.title("Daniel-Universal")
 root.geometry(f"{S(WINDOW_WIDTH)}x{S(FULL_HEIGHT)}")
 root.resizable(True, True)
 root.minsize(150, 40)
