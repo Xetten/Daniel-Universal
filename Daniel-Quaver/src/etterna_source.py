@@ -1,0 +1,336 @@
+"""Follow Etterna through a small Lua bridge that Daniel installs into the game.
+
+Etterna has no API and its memory layout changes between builds, but its themes run Lua, so
+Daniel adds an actor to the _fallback theme's ScreenSyncOverlay (an overlay that is on top of
+every screen, in every theme that falls back to _fallback). The actor writes the selected song
+file, chart, rate, song time and screen to Save/daniel_bridge.txt twenty times a second.
+
+The original overlay file is kept next to it as "<name>.daniel-backup". Etterna loads theme
+files when it starts, so the bridge works from the next start after it is installed.
+"""
+
+import glob
+import os
+import re
+import sys
+import time
+
+IS_WINDOWS = sys.platform == "win32"
+
+OVERLAY = os.path.join("Themes", "_fallback", "BGAnimations", "ScreenSyncOverlay overlay.lua")
+BRIDGE_FILE = "daniel_bridge.txt"
+MARK_BEGIN = "-- DANIEL-BRIDGE BEGIN"
+MARK_END = "-- DANIEL-BRIDGE END"
+BRIDGE_VERSION = "1"
+# the bridge writes at least every half second; older than this means it is not running
+STALE_S = 3.0
+
+BRIDGE_LUA = MARK_BEGIN + " v" + BRIDGE_VERSION + """ (added by Daniel; delete up to END to remove)
+    Def.ActorFrame {
+        Name = "DanielBridge",
+        InitCommand = function(self)
+            local last, last_write = "", 0
+            local function get(f)
+                local ok, v = pcall(f)
+                if ok and v ~= nil then return tostring(v) end
+                return ""
+            end
+            self:SetUpdateFunction(function()
+                local song = GAMESTATE:GetCurrentSong()
+                local steps = nil
+                pcall(function() steps = GAMESTATE:GetCurrentSteps(PLAYER_1) end)
+                local top = SCREENMAN:GetTopScreen()
+                local rate = get(function() return GAMESTATE:GetSongOptionsObject("ModsLevel_Current"):MusicRate() end)
+                if rate == "" then
+                    rate = get(function() return GAMESTATE:GetSongOptionsObject("ModsLevel_Preferred"):MusicRate() end)
+                end
+                local body = table.concat({
+                    "path=" .. (song and get(function() return song:GetSongFilePath() end) or ""),
+                    "stepstype=" .. (steps and get(function() return steps:GetStepsType() end) or ""),
+                    "difficulty=" .. (steps and get(function() return steps:GetDifficulty() end) or ""),
+                    "description=" .. (steps and get(function() return steps:GetDescription() end) or ""),
+                    "rate=" .. rate,
+                    "time=" .. get(function() return GAMESTATE:GetSongPosition():GetMusicSeconds() end),
+                    "screen=" .. (top and get(function() return top:GetName() end) or ""),
+                }, "\\n")
+                local now = GetTimeSinceStart()
+                if body ~= last or now - last_write > 0.5 then
+                    last, last_write = body, now
+                    local f = RageFileUtil.CreateRageFile()
+                    if f:Open("Save/""" + BRIDGE_FILE + """", 2) then
+                        f:Write(body .. "\\nend=1\\n")
+                        f:Close()
+                    end
+                    f:destroy()
+                end
+            end)
+            self:SetUpdateFunctionInterval(0.05)
+        end,
+    },
+    """ + MARK_END + "\n"
+
+
+# --- Finding Etterna ---
+
+def _running_exe_path():
+    """Full path of a running Etterna, "" if running but unknown, or None."""
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.OpenProcess.restype = wintypes.HANDLE
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return None
+        pid = None
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                if entry.szExeFile.lower() == "etterna.exe":
+                    pid = entry.th32ProcessID
+                    break
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        if pid is None:
+            return None
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return buf.value
+        finally:
+            k32.CloseHandle(handle)
+        return ""
+
+    for comm in glob.glob("/proc/[0-9]*/comm"):
+        try:
+            with open(comm) as fh:
+                name = fh.read().strip()
+        except OSError:
+            continue
+        if name.lower() in ("etterna", "etterna.exe"):
+            try:
+                return os.readlink(os.path.join(os.path.dirname(comm), "exe"))
+            except OSError:
+                return ""
+    return None
+
+
+def _is_etterna_dir(path):
+    return bool(path) and os.path.isdir(os.path.join(path, "Themes", "_fallback"))
+
+
+def find_etterna_dir(exe_path=None):
+    env = os.environ.get("ETTERNA_DIR")
+    if _is_etterna_dir(env):
+        return env
+    if exe_path:
+        d = os.path.dirname(exe_path)
+        # Etterna.exe lives in <game>/Program/
+        for cand in (os.path.dirname(d), d):
+            if _is_etterna_dir(cand):
+                return cand
+    for cand in (r"C:\Games\Etterna", r"C:\Program Files\Etterna", r"C:\Program Files (x86)\Etterna"):
+        if _is_etterna_dir(cand):
+            return cand
+    return None
+
+
+def install_bridge(game_dir):
+    """Add the bridge to the overlay. Returns "ok" (already there), "installed" or an error."""
+    path = os.path.join(game_dir, OVERLAY)
+    try:
+        with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+            text = fh.read()
+    except OSError as e:
+        return f"cannot read {path}: {e}"
+    if MARK_BEGIN + " v" + BRIDGE_VERSION in text:
+        return "ok"
+    if MARK_BEGIN in text:
+        # an older bridge: take it out first
+        text = re.sub(re.escape(MARK_BEGIN) + r".*?" + re.escape(MARK_END) + r"\r?\n?", "", text, flags=re.S)
+    m = re.search(r"return\s+Def\.ActorFrame\s*\{[ \t]*\r?\n", text)
+    if not m:
+        return "the overlay file has an unknown layout"
+    backup = path + ".daniel-backup"
+    try:
+        if not os.path.exists(backup):
+            with open(backup, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+        new = text[: m.end()] + "    " + BRIDGE_LUA + text[m.end():]
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(new)
+    except OSError as e:
+        return f"cannot write {path}: {e}"
+    return "installed"
+
+
+def _prefs_song_folders(save_dir):
+    """AdditionalSongFolders from Save/Preferences.ini."""
+    out = []
+    try:
+        with open(os.path.join(save_dir, "Preferences.ini"), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                key, sep, v = line.partition("=")
+                if sep and key.strip() == "AdditionalSongFolders":
+                    out += [p.strip() for p in re.split(r"[,;]", v) if p.strip()]
+    except OSError:
+        pass
+    return out
+
+
+# --- Reader ---
+
+class EtternaReader:
+    """attach() once Etterna is running, then poll read()."""
+
+    def __init__(self):
+        self.game_dir = None
+        self.save_dirs = []
+        self.note = None              # shown under "waiting for a map" when there is something to do
+        self._last_alive_check = 0.0
+        self._last_time = 0.0
+
+    def attach(self):
+        exe = _running_exe_path()
+        if exe is None:
+            return False
+        game_dir = find_etterna_dir(exe)
+        if game_dir is None:
+            print("[Etterna] Etterna is running but its folder was not found; set ETTERNA_DIR.")
+            return False
+        self.game_dir = game_dir
+        appdata = os.environ.get("APPDATA")
+        self.save_dirs = [os.path.join(game_dir, "Save")]
+        if appdata:
+            self.save_dirs.append(os.path.join(appdata, "Etterna", "Save"))
+        status = install_bridge(game_dir)
+        if status == "installed":
+            print("[Etterna] Installed Daniel's bridge into the _fallback theme; restart Etterna once.")
+            self.note = "Restart Etterna once to load Daniel's bridge"
+        elif status != "ok":
+            print(f"[Etterna] Could not install the bridge: {status}")
+            self.note = "Could not install the bridge (see console)"
+        else:
+            self.note = None
+        print(f"[Etterna] Attached. Folder: {game_dir}")
+        return True
+
+    def detach(self):
+        self.game_dir = None
+
+    def _bridge(self):
+        best = None
+        for d in self.save_dirs:
+            p = os.path.join(d, BRIDGE_FILE)
+            try:
+                mt = os.path.getmtime(p)
+            except OSError:
+                continue
+            if best is None or mt > best[0]:
+                best = (mt, p)
+        if best is None or time.time() - best[0] > STALE_S:
+            return None
+        try:
+            with open(best[1], encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            return None
+        if "end=1" not in text:  # caught it half written
+            return None
+        d = {}
+        for line in text.splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                d[k.strip()] = v.strip()
+        return d
+
+    def _real_path(self, vpath):
+        """'/Songs/Pack/Song/x.sm' -> a file on disk."""
+        v = vpath.replace("\\", "/").lstrip("/")
+        if os.path.isabs(vpath) and os.path.exists(vpath):
+            return vpath
+        top, _, rest = v.partition("/")
+        roots = []
+        if top.lower() == "songs":
+            roots = [os.path.join(self.game_dir, "Songs")]
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                roots.append(os.path.join(appdata, "Etterna", "Songs"))
+        elif top.lower() == "additionalsongs":
+            for sd in self.save_dirs:
+                roots += _prefs_song_folders(sd)
+        else:
+            roots = [self.game_dir]
+            rest = v
+        for r in roots:
+            p = os.path.join(r, *rest.split("/"))
+            if os.path.exists(p):
+                return p
+        return os.path.join(roots[0], *rest.split("/")) if roots else vpath
+
+    def read(self):
+        """The fields Daniel uses, shaped like tosu's v2 API, or None if Etterna has closed."""
+        if self.game_dir is None:
+            return None
+        now = time.monotonic()
+        if now - self._last_alive_check >= 1.0:
+            self._last_alive_check = now
+            if _running_exe_path() is None:
+                self.detach()
+                return None
+
+        b = self._bridge()
+        if b is None or not b.get("path"):
+            return {"folders": {"songs": "", "beatmap": None}, "files": {"beatmap": None}}
+        self.note = None
+
+        screen = b.get("screen", "")
+        try:
+            t = float(b.get("time") or 0.0) * 1000.0
+        except ValueError:
+            t = 0.0
+        if "Gameplay" in screen:
+            self._last_time = t
+        elif "Evaluation" in screen:
+            t = self._last_time  # keep the graph full on the results screen
+        else:
+            t = 0.0
+        try:
+            rate = float(b.get("rate") or 1.0)
+        except ValueError:
+            rate = 1.0
+
+        folder, file = os.path.split(self._real_path(b["path"]))
+        return {
+            "folders": {"songs": "", "beatmap": folder},
+            "files": {"beatmap": file},
+            "chart": {
+                "stepstype": b.get("stepstype"),
+                "difficulty": b.get("difficulty"),
+                "description": b.get("description"),
+            },
+            "beatmap": {"time": {"live": int(t)}},
+            "play": {"mods": {"rate": rate}},
+            "screen": screen,
+            "realtime": False,
+            "paused": False,
+        }
