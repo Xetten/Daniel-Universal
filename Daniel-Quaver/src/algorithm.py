@@ -9,6 +9,7 @@ import numpy as np
 import dan_scale
 import osu_map_parser
 import qua_parser
+import sm_parser
 
 BASE_DIR = os.path.dirname(__file__)
 
@@ -66,12 +67,16 @@ def _apply_rate(t, rate):
     return t if rate == 1.0 else int(math.floor(t / rate))
 
 
-def preprocess_file(file_path, rate):
-    """Read notes of a .qua (or an osu! .osu that Quaver loads) as (column, head, tail)
-    with the rate applied; tail is -1 for a tap."""
-    if file_path.lower().endswith(".osu"):
+def preprocess_file(file_path, rate, chart=None):
+    """Read notes of a .qua, .osu, .sm or .ssc as (column, head, tail) with the rate applied;
+    tail is -1 for a tap. chart picks one chart of a .sm/.ssc (see sm_parser)."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == ".osu":
         parsed = osu_map_parser.parse(file_path)
         keys = osu_map_parser.key_count(parsed)
+    elif ext in (".sm", ".ssc"):
+        parsed = sm_parser.parse(file_path, chart)
+        keys = sm_parser.key_count(parsed)
     else:
         parsed = qua_parser.parse(file_path)
         keys = qua_parser.key_count(parsed)
@@ -184,9 +189,9 @@ def smooth_D_for_graph(all_corners, D_all, note_seq):
 
 # --- Main Entry Point ---
 
-def calculate(file_path, rate=1.0, ln=True):
+def calculate(file_path, rate=1.0, ln=True, chart=None):
     """Return (dan, grid times, graph strain, details). ln=False reads long notes as taps."""
-    K, note_seq = preprocess_file(file_path, rate)
+    K, note_seq = preprocess_file(file_path, rate, chart)
     if not ln:
         note_seq = [(k, h, -1) for k, h, _ in note_seq]
     if K != 4:
