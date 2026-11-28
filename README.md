@@ -97,8 +97,6 @@ publishes it as a release.
 - TheBagelOfMan, for [Daniel](https://github.com/TheBagelOfMan/Daniel) and XDC1
 - LeoBlackMT, for the benchmark and the osu! memory reading approach
 - [tosu](https://tosu.app) (KotRik, Cherry)
-- The Quaver team, for Quaver (MPL-2.0) and its formats; the Etterna team, for Etterna
-- Microsoft, for ClrMD
 - Vibecoded by Xetten 😎
 
 ## License
