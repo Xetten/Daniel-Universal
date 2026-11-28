@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-rem Builds dist\Daniel-Quaver.exe: XDC1 with MSVC, then Daniel with PyInstaller.
+rem Builds dist\Daniel-Universal.exe: XDC1 with MSVC, then Daniel with PyInstaller.
 
 set "ROOT_DIR=%~dp0"
 cd /d "%ROOT_DIR%"
@@ -44,11 +44,11 @@ if exist src\icon.ico set "ADD_DATA=%ADD_DATA% --add-data src\icon.ico;. --icon 
   --clean ^
   --onefile ^
   --noconsole ^
-  --name "Daniel-Quaver" ^
+  --name "Daniel-Universal" ^
   --collect-all numpy ^
   --collect-all PIL ^
   %ADD_DATA% ^
   src\daniel.py
 if errorlevel 1 exit /b 1
 
-echo Build complete: dist\Daniel-Quaver.exe
+echo Build complete: dist\Daniel-Universal.exe
