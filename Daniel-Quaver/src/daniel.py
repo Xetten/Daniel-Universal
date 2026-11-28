@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import sys
 import time
 import threading
@@ -9,7 +10,14 @@ from tkinter import filedialog
 
 import numpy as np
 
+try:
+    import websocket  # websocket-client, for tosu (osu!lazer)
+except ImportError:
+    websocket = None
+
 import algorithm
+import etterna_source
+import osu_memory
 import quaver_source
 from graph_fast import FastGraph
 
@@ -22,9 +30,14 @@ def resource_path(relative_path):
 
 # --- Constants ---
 
-# how often to look for Quaver, and how often to read its files once attached.
-QUAVER_RECHECK_S = 1.0
-QUAVER_POLL_S = 0.03
+# Daniel follows whichever game is open: Quaver, osu! (stable from memory, or lazer/stable
+# through tosu) or Etterna. How often to look for one, and how often to read it once attached.
+GAME_RECHECK_S = 1.0
+POLL_S = 0.03
+
+TOSU_PORT = 24050
+TOSU_WS = f"ws://127.0.0.1:{TOSU_PORT}/websocket/v2"
+TOSU_RECHECK_S = 1.0
 
 RATE_MIN = 0.5
 RATE_MAX = 2.0
@@ -33,9 +46,9 @@ RATE_STEP = 0.05
 BREAK_ZERO_THRESHOLD_MS = 400
 TIME_JUMP_THRESHOLD_MS = 2000
 PAUSE_DETECT_S = 0.25
-# With quaver_reader the time and the pause flag come from Quaver itself. Without it the time is
-# a clock started when gameplay opens, which can't see pauses, so stall-based markers are off.
-PAUSE_MARKERS = False
+# A pause is the song time holding still for PAUSE_DETECT_S. With quaver_reader the pause flag
+# comes from Quaver itself; Quaver's file-based fallback only has an estimated clock, which
+# can't see pauses, so stall-based markers are off for Quaver.
 _SOURCE_TIMEOUT = 1.5
 
 MODE_COMPACT = 0
@@ -169,8 +182,11 @@ DAN_ORDER_START = 4
 
 lock = threading.Lock()
 reader = quaver_source.QuaverReader()
+stable_reader = osu_memory.StableReader() if osu_memory.AVAILABLE else None
+etterna_reader = etterna_source.EtternaReader()
 
 current_map = None
+current_chart = None  # which chart of a .sm/.ssc, as a tuple of (key, value)
 current_rate = 1.0  # Quaver rate, 0.5x to 2.0x
 last_state = None
 current_song_time_ms = 0
@@ -193,7 +209,7 @@ _last_loading_dot = 0.0
 current_strain_data = None
 current_skillset_data = None
 connection_phase = "connecting"
-source_name = "Quaver"
+source_name = "Quaver"  # "Quaver", "osu!", "tosu" or "Etterna"
 
 _last_dan_label = "."
 _last_dan_numeric = ""
@@ -211,7 +227,7 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
 
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
-root.title("Daniel for Quaver")
+root.title("Daniel (Quaver / osu! / Etterna)")
 root.geometry(f"{S(WINDOW_WIDTH)}x{S(FULL_HEIGHT)}")
 root.resizable(True, True)
 root.minsize(150, 40)
@@ -321,11 +337,16 @@ def _draw_connection_screen():
         return
 
     if connection_phase == "connecting":
-        label = "Waiting for Quaver..."
-        note = "Set QUAVER_DIR if Quaver is not in Steam"
+        label = "Waiting for Quaver, osu! or Etterna..."
+        note = "osu!lazer needs tosu running"
     else:
-        label = "Quaver connected - waiting for a map"
-        note = "Select a 4K map, or press O to open a .qua"
+        label = f"{source_name} connected - waiting for a map"
+        if source_name == "Quaver":
+            note = "Select a 4K map, or press O to open a map file"
+        elif source_name == "Etterna":
+            note = etterna_reader.note or "Select a 4K chart"
+        else:
+            note = "Select a 4K mania map"
 
     cx, cy = S(MODE_WIDTHS[current_mode]) // 2, S(MODE_HEIGHTS[current_mode]) // 2
     title = canvas.create_text(
@@ -525,6 +546,9 @@ def toggle_ln(event=None):
 
 
 def _change_rate(delta):
+    if source_name != "Quaver":
+        print(f"[Rate] Read from {source_name}; change it in the game.")
+        return
     if reader.memory_live():
         print("[Rate] Read from Quaver's memory; change it in Quaver.")
         return
@@ -549,10 +573,14 @@ def rate_reset(event=None):
 
 
 def open_map(event=None):
+    """Pick a map file by hand (Quaver only: the other games always say what is selected)."""
+    if source_name != "Quaver":
+        print(f"[Map] {source_name} gives the selected map; pick it in the game.")
+        return
     start = reader.songs if reader.songs and os.path.isdir(reader.songs) else None
     path = filedialog.askopenfilename(
-        parent=root, title="Open a Quaver map", initialdir=start,
-        filetypes=[("Quaver map", "*.qua"), ("All files", "*.*")],
+        parent=root, title="Open a map", initialdir=start,
+        filetypes=[("Map files", "*.qua *.osu *.sm *.ssc"), ("All files", "*.*")],
     )
     if path:
         reader.manual_path = os.path.abspath(path)
@@ -707,17 +735,25 @@ def _tick():
 # --- Source callbacks ---
 
 def on_open(name="Quaver"):
-    global connection_phase, last_state, source_name
+    global connection_phase, last_state, source_name, _last_message_time
     print(f"[Source] Connected to {name}.")
     source_name = name
     last_state = None
+    _last_message_time = time.monotonic()
     connection_phase = "waiting_map"
     root.after(0, _draw_connection_screen)
 
 
+def on_message(ws_app, msg):
+    try:
+        handle_state(json.loads(msg))
+    except ValueError:
+        pass
+
+
 def handle_state(d):
-    """Handle one update from the Quaver reader (shaped like tosu's v2 API)."""
-    global current_map, current_rate, current_song_time_ms
+    """Handle one update from a game reader, all shaped like tosu's v2 API."""
+    global current_map, current_chart, current_rate, current_song_time_ms
     global _ws_receive_time, _ws_song_time_ms, _prev_song_time_ms, _prev_receive_time
     global connection_phase, last_state, _last_message_time
     global _paused, _pause_time_ms, _frozen_interp_ms, _time_changed_at
@@ -737,8 +773,10 @@ def handle_state(d):
                 root.after(0, _draw_connection_screen)
             return
 
-        songs = d["folders"]["songs"]
+        songs = d["folders"].get("songs") or ""
         new_map = os.path.join(songs, folder, file)
+        chart = d.get("chart")
+        new_chart = tuple(sorted((k, v) for k, v in chart.items() if v)) if chart else None
         new_rate = read_rate(d)
         new_time = d.get("beatmap", {}).get("time", {}).get("live", 0)
         now = time.monotonic()
@@ -747,6 +785,7 @@ def handle_state(d):
             prev_ws_time = _ws_song_time_ms
             rate_changed = new_rate != current_rate
             current_map = new_map
+            current_chart = new_chart
             current_rate = new_rate
             current_song_time_ms = new_time
             if new_time != _ws_song_time_ms:
@@ -789,7 +828,8 @@ def handle_state(d):
                 print(f"[Pause] Resumed at {new_time} ms")
 
         elif new_time == prev_ws_time:
-            if (PAUSE_MARKERS and not _paused and not at_end
+            # paused once the time has held still for PAUSE_DETECT_S (not for Quaver's estimate)
+            if (source_name != "Quaver" and new_time != 0 and not _paused and not at_end
                     and now - _time_changed_at >= PAUSE_DETECT_S):
                 _paused = True
                 _pause_time_ms = new_time
@@ -823,7 +863,7 @@ def on_close():
 
 
 def read_rate(d):
-    """Get the clock rate (Quaver rates are multiples of 0.05)."""
+    """Get the clock rate (lazer stores it as a float: 1.2 reads as 1.2000000477)."""
     try:
         rate = float(d.get("play", {}).get("mods", {}).get("rate") or 1.0)
     except (TypeError, ValueError):
@@ -844,9 +884,9 @@ def calculation_loop():
             continue
 
         with lock:
-            state = (current_map, current_rate, ln_enabled)
+            state = (current_map, current_rate, ln_enabled, current_chart)
 
-        mp, rate, ln = state
+        mp, rate, ln, chart = state
 
         if not mp or state == last_state:
             time.sleep(0.1)
@@ -860,7 +900,9 @@ def calculation_loop():
                 # say so instead of waiting forever (e.g. an osu!/Etterna map whose folder moved)
                 raise FileNotFoundError(f"map file not found: {mp}")
 
-            rating, times, strain, details = algorithm.calculate(mp, rate, ln)
+            rating, times, strain, details = algorithm.calculate(
+                mp, rate, ln, chart=dict(chart) if chart else None
+            )
 
             t_arr = np.asarray(times, dtype=float)
             d_arr = np.asarray(strain, dtype=float)
@@ -874,7 +916,8 @@ def calculation_loop():
             _last_dan_label = dan_label
             _last_dan_numeric = dan_numeric
 
-            print(f"\n[XDC1 Skillsets] {os.path.basename(mp)} [{rate:g}x] [LN {'on' if ln else 'off'}]")
+            chart_name = f" ({dict(chart).get('difficulty')})" if chart else ""
+            print(f"\n[XDC1 Skillsets] {os.path.basename(mp)}{chart_name} [{rate:g}x] [LN {'on' if ln else 'off'}]")
             for k, v in details["skillsets"].items():
                 print(f"{k:<10}: {v:.2f}")
             print(f"Rating    : {rating:.4f}")
@@ -949,35 +992,85 @@ def get_dan_from_diff(diff):
     return "? ? ? ? ?", "N/A"
 
 
-# --- Data source ---
+# --- Data sources ---
 
-def _run_quaver():
-    """Read Quaver's files until it closes."""
-    on_open("Quaver")
+def _tosu_running():
+    # 127.0.0.1, not localhost: Windows tries ::1 first and each refused try costs time.
+    try:
+        with socket.create_connection(("127.0.0.1", TOSU_PORT), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+_tosu_up = threading.Event()
+
+
+def _tosu_watcher():
+    """Check for tosu off the reading thread, as a refused connect blocks on Windows."""
     while True:
-        d = reader.read()
+        if websocket is not None and _tosu_running():
+            _tosu_up.set()
+        else:
+            _tosu_up.clear()
+        time.sleep(TOSU_RECHECK_S)
+
+
+def _run_tosu():
+    print("[WS] Connecting to tosu...")
+    ws = websocket.WebSocketApp(
+        TOSU_WS,
+        on_open=lambda ws_app: on_open("tosu"),
+        on_message=on_message,
+        on_close=lambda ws_app, code, msg: on_close(),
+        on_error=lambda ws_app, error: print(f"[WS] Error: {error}"),
+    )
+    ws.run_forever()
+
+
+def _run_reader(name, rd):
+    """Read one game until it closes (or, for osu!, until tosu starts)."""
+    on_open(name)
+    while True:
+        d = rd.read()
         if d is None:
-            print("[Quaver] Quaver closed.")
+            print(f"[{name}] {name} closed.")
             break
         handle_state(d)
-        time.sleep(QUAVER_POLL_S)
+        if name == "osu!" and _tosu_up.is_set():
+            print("[osu!] tosu started, switching to it.")
+            rd.detach()
+            break
+        time.sleep(POLL_S)
     on_close()
 
 
 def _source_loop():
+    """Follow whichever game is open: tosu, Quaver, osu! stable or Etterna."""
     global connection_phase
+    _tosu_up.wait(timeout=1.0)  # let the watcher's first check land
     while True:
         try:
+            if _tosu_up.is_set():
+                _run_tosu()
+                _tosu_up.clear()  # the watcher sets it again if tosu is still there
+                continue
             if reader.attach():
-                _run_quaver()
+                _run_reader("Quaver", reader)
+                continue
+            if stable_reader is not None and stable_reader.attach():
+                _run_reader("osu!", stable_reader)
+                continue
+            if etterna_reader.attach():
+                _run_reader("Etterna", etterna_reader)
                 continue
         except Exception as e:
-            print("[Quaver] Error:", e)
+            print("[Source] Error:", e)
         if connection_phase != "connecting":
             connection_phase = "connecting"
             root.after(0, _clear_normal_ui)
             root.after(0, _draw_connection_screen)
-        time.sleep(QUAVER_RECHECK_S)
+        time.sleep(GAME_RECHECK_S)
 
 
 # --- Boot ---
@@ -993,7 +1086,7 @@ def _message_timeout_watcher():
             continue
         elapsed = time.monotonic() - _last_message_time
         if elapsed > _SOURCE_TIMEOUT:
-            print(f"[Watcher] No update for {elapsed:.1f}s — Quaver likely closed.")
+            print(f"[Watcher] No update for {elapsed:.1f}s — {source_name} likely closed.")
             last_state = None
             connection_phase = "waiting_map"
             root.after(0, _clear_normal_ui)
@@ -1001,6 +1094,7 @@ def _message_timeout_watcher():
 
 
 threading.Thread(target=calculation_loop, daemon=True).start()
+threading.Thread(target=_tosu_watcher, daemon=True).start()
 threading.Thread(target=_source_loop, daemon=True).start()
 threading.Thread(target=_message_timeout_watcher, daemon=True).start()
 
