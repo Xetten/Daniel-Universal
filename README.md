@@ -13,7 +13,28 @@ you select and shows its dan, skillsets and a difficulty graph that moves with t
 | **Quaver** | Nothing: it works on its own. Also reads osu! and Etterna maps loaded in Quaver. |
 | **osu!** (stable) | Nothing: it works on its own. |
 | **osu!lazer** | Run [tosu](https://tosu.app) too. |
-| **Etterna** | The first time, Daniel adds a small script to Etterna; **restart Etterna once**. |
+| **Etterna** | The first time, Daniel adds a small script to Etterna; **restart Etterna once**. See [below](#about-the-etterna-script). |
+
+## About the Etterna script
+
+Etterna has no way for other programs to ask which map is selected, so Daniel adds about 40 lines
+of Lua (the language Etterna's themes are written in) to one theme file:
+`Etterna/Themes/_fallback/BGAnimations/ScreenSystemLayer error.lua`.
+
+**What it does:** twenty times a second it writes the selected song file, chart, rate, song time
+and screen name to a text file, `Etterna/Save/daniel_bridge.txt`. Daniel reads that file. That is
+all it does.
+
+**What it does not do:** it does not touch your scores, profile, songs or settings, does not change
+how Etterna looks or plays, and does not connect to the internet or send anything anywhere.
+
+**Why restart once:** Etterna only loads theme files when it starts.
+
+**How to remove it:** Daniel keeps the original file next to it as
+`ScreenSystemLayer error.lua.daniel-backup`. Delete `ScreenSystemLayer error.lua`, remove
+`.daniel-backup` from the backup's name, and delete `Save/daniel_bridge.txt` if you want. (Opening
+Daniel again while Etterna is running installs it again.) You can read the script in
+[`etterna_source.py`](Daniel-Universal/src/etterna_source.py).
 
 ## Controls
 
@@ -40,10 +61,7 @@ Etterna.
   to `quaver.db` and `Logs/runtime.log` (last played map, estimated time).
 - **osu!stable** is read from memory (the approach from LeoBlackMT's osumania map analyser).
   **osu!lazer** and Linux go through tosu.
-- **Etterna** runs theme Lua, so Daniel adds an actor to
-  `Themes/_fallback/BGAnimations/ScreenSystemLayer error.lua` that writes the selected song, chart,
-  rate and song time to `Save/daniel_bridge.txt`. The original file is kept as
-  `ScreenSystemLayer error.lua.daniel-backup`; copy it back to remove the script.
+- **Etterna** is followed through the small Lua script described [above](#about-the-etterna-script).
 
 Memory reading only reads, like tosu. Even so, check with each game's team whether tools like this
 are fine before using them on an online account.
@@ -81,7 +99,6 @@ publishes it as a release.
 - [tosu](https://tosu.app) (KotRik, Cherry)
 - The Quaver team, for Quaver (MPL-2.0) and its formats; the Etterna team, for Etterna
 - Microsoft, for ClrMD
-- Vibecoded by Xetten 😎
 
 ## License
 
