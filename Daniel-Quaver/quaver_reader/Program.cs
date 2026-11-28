@@ -6,7 +6,7 @@
 //
 //   map    MapManager.<Selected>k__BackingField (Bindable<Map>) -> _value (Map)
 //            -> <Directory>k__BackingField, <Path>k__BackingField, <Md5Checksum>k__BackingField, <Mode>k__BackingField,
-//               <Game>k__BackingField (0 Quaver, 1 osu!, 2 Etterna)
+//               <DifficultyName>k__BackingField, <Game>k__BackingField (0 Quaver, 1 osu!, 2 Etterna)
 //   osu!   MapManager.<OsuSongsFolder>k__BackingField: where osu! maps' Directory lives
 //   rate   AudioEngine.<Track>k__BackingField (AudioTrack) -> _rate (float)
 //   screen GameBase._game (QuaverGame) -> <CurrentScreen>k__BackingField
@@ -245,7 +245,7 @@ sealed class QuaverMemory : IDisposable
             mem.Refresh();
 
             // selected map (also while just hovering in song select)
-            string dir = null, path = null, md5 = null;
+            string dir = null, path = null, md5 = null, diff = null;
             int mode = 0, game = 0;
             ulong bindable = mem.Ptr(selectedSlot);
             ulong map = PtrField(bindable, "_value");
@@ -254,6 +254,8 @@ sealed class QuaverMemory : IDisposable
                 dir = StringField(map, "<Directory>k__BackingField");
                 path = StringField(map, "<Path>k__BackingField");
                 md5 = StringField(map, "<Md5Checksum>k__BackingField");
+                // an Etterna .sm holds several charts; Quaver picks one by its difficulty name
+                diff = StringField(map, "<DifficultyName>k__BackingField");
                 int mo = Offset(map, "<Mode>k__BackingField");
                 if (mo >= 0) mode = mem.I32(map + (ulong)mo);
                 // MapGame: 0 Quaver, 1 osu!, 2 Etterna
@@ -299,7 +301,7 @@ sealed class QuaverMemory : IDisposable
                 }
             }
 
-            return Json.Snapshot(dir, path, md5, mode, game, osuSongs, rate, screen, gameplay, time, paused);
+            return Json.Snapshot(dir, path, md5, diff, mode, game, osuSongs, rate, screen, gameplay, time, paused);
         }
         catch (Exception e) when (!(e is OutOfMemoryException))
         {
@@ -434,12 +436,14 @@ static class Json
     public static string Status(string status, string message) =>
         $"{{\"ok\":false,\"status\":{Str(status)},\"message\":{Str(message)}}}";
 
-    public static string Snapshot(string dir, string path, string md5, int mode, int game, string osuSongs,
-                                  double rate, string screen, bool gameplay, double time, bool paused) =>
+    public static string Snapshot(string dir, string path, string md5, string diff, int mode, int game,
+                                  string osuSongs, double rate, string screen, bool gameplay, double time,
+                                  bool paused) =>
         "{\"ok\":true" +
         ",\"directory\":" + Str(dir) +
         ",\"path\":" + Str(path) +
         ",\"md5\":" + Str(md5) +
+        ",\"difficulty\":" + Str(diff) +
         ",\"mode\":" + mode.ToString(CultureInfo.InvariantCulture) +
         ",\"game\":" + game.ToString(CultureInfo.InvariantCulture) +
         ",\"osu_songs\":" + Str(osuSongs) +
