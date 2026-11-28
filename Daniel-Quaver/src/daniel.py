@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import time
@@ -70,16 +71,52 @@ PREFIX_FILL = "#FFFFFF"
 
 FONT_SCALE = float(os.environ.get("DANIEL_FONT_SCALE", "1.0" if os.name == "nt" else "0.67"))
 
+# The window can be resized: everything (text, graph, layout) is drawn at ui_scale times the sizes
+# above, and the window keeps its shape. The last size is remembered between runs.
+UI_SCALE_MIN = 0.5
+UI_SCALE_MAX = 3.0
+SETTINGS_PATH = os.path.join(os.path.expanduser("~"), ".daniel_quaver.json")
+
+
+def _load_ui_scale():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as fh:
+            s = float(json.load(fh).get("ui_scale", 1.0))
+        return max(UI_SCALE_MIN, min(UI_SCALE_MAX, s))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 1.0
+
+
+def _save_ui_scale():
+    try:
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as fh:
+            json.dump({"ui_scale": round(ui_scale, 3)}, fh)
+    except OSError:
+        pass
+
+
+ui_scale = _load_ui_scale()
+
+
+def S(v):
+    """A layout size in pixels at the current window scale."""
+    return int(round(v * ui_scale))
+
 
 def _font_size(size):
     # negative is pixels, which tk scaling never touches (Windows resets it on a display change).
-    return -max(8, int(round(size * FONT_SCALE)))
+    return -max(6, int(round(size * FONT_SCALE * ui_scale)))
 
 
-FONT_PREFIX = ("Segoe UI Semibold", _font_size(30))
-FONT_DAN = ("Segoe UI Bold", _font_size(45))
-FONT_SKILLSET = ("Segoe UI Semibold", _font_size(29))
-FONT_CONNECTION = ("Segoe UI Semibold", _font_size(18))
+def _make_fonts():
+    global FONT_PREFIX, FONT_DAN, FONT_SKILLSET, FONT_CONNECTION
+    FONT_PREFIX = ("Segoe UI Semibold", _font_size(30))
+    FONT_DAN = ("Segoe UI Bold", _font_size(45))
+    FONT_SKILLSET = ("Segoe UI Semibold", _font_size(29))
+    FONT_CONNECTION = ("Segoe UI Semibold", _font_size(18))
+
+
+_make_fonts()
 
 PREFIX_Y_OFFSET = 4.1
 SKILLSET_RELEVANCE_FRACTION = 0.20
@@ -175,8 +212,9 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
 root.title("Daniel for Quaver")
-root.geometry(f"{WINDOW_WIDTH}x{FULL_HEIGHT}")
-root.resizable(False, False)
+root.geometry(f"{S(WINDOW_WIDTH)}x{S(FULL_HEIGHT)}")
+root.resizable(True, True)
+root.minsize(150, 40)
 root.configure(bg=BG_COLOR)
 root.attributes("-topmost", True)
 
@@ -214,10 +252,10 @@ if os.path.exists(_icon_png_path):
     except Exception:
         pass
 
-canvas = tk.Canvas(root, width=WINDOW_WIDTH, height=FULL_HEIGHT, bg=BG_COLOR, highlightthickness=0)
+canvas = tk.Canvas(root, width=S(WINDOW_WIDTH), height=S(FULL_HEIGHT), bg=BG_COLOR, highlightthickness=0)
 canvas.pack(expand=True, fill="both")
 
-graph = FastGraph(canvas, GRAPH_HEIGHT, WINDOW_WIDTH)
+graph = FastGraph(canvas, S(GRAPH_HEIGHT), S(WINDOW_WIDTH))
 
 text_items = []
 skillset_items = []
@@ -267,7 +305,7 @@ def is_loading_text(text):
 
 
 def _get_text_y_offset():
-    return GRAPH_HEIGHT if current_mode == MODE_FULL else 0
+    return S(GRAPH_HEIGHT) if current_mode == MODE_FULL else 0
 
 
 # --- Connection screen ---
@@ -289,15 +327,15 @@ def _draw_connection_screen():
         label = "Quaver connected - waiting for a map"
         note = "Select a 4K map, or press O to open a .qua"
 
-    cx, cy = MODE_WIDTHS[current_mode] // 2, MODE_HEIGHTS[current_mode] // 2
+    cx, cy = S(MODE_WIDTHS[current_mode]) // 2, S(MODE_HEIGHTS[current_mode]) // 2
     title = canvas.create_text(
-        cx, cy - 16,
+        cx, cy - S(16),
         text=label, fill="#AAAAAA",
         font=FONT_CONNECTION, anchor="center",
     )
     _connection_items.append(title)
     _connection_items.append(canvas.create_text(
-        cx, cy + 16, text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
+        cx, cy + S(16), text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
     ))
 
 
@@ -362,16 +400,16 @@ def draw_skillsets(skillset_data, color):
         return
 
     skillset_str = ", ".join(key.capitalize() for key, _ in top3)
-    y = _get_text_y_offset() + 80
-    skillset_items += draw_text(14, y, skillset_str, "#FFFFFF", FONT_SKILLSET)
+    y = _get_text_y_offset() + S(80)
+    skillset_items += draw_text(S(14), y, skillset_str, "#FFFFFF", FONT_SKILLSET)
 
 
 def draw_accent_bar():
     global accent_bar
     if accent_bar:
         canvas.delete(accent_bar)
-    h = MODE_HEIGHTS[current_mode]
-    accent_bar = canvas.create_rectangle(0, 0, 6, h, fill=current_bar_color, outline="")
+    h = S(MODE_HEIGHTS[current_mode])
+    accent_bar = canvas.create_rectangle(0, 0, max(2, S(6)), h, fill=current_bar_color, outline="")
     return accent_bar
 
 
@@ -420,15 +458,15 @@ def update_dan_text(dan_label, dan_numeric):
 
     bar = draw_accent_bar()
     y_off = _get_text_y_offset()
-    y = y_off + 28
-    prefix_y = y + PREFIX_Y_OFFSET
+    y = y_off + S(28)
+    prefix_y = y + PREFIX_Y_OFFSET * ui_scale
 
-    prefix = draw_text(14, prefix_y, "Est. Dan:", PREFIX_FILL, FONT_PREFIX)
+    prefix = draw_text(S(14), prefix_y, "Est. Dan:", PREFIX_FILL, FONT_PREFIX)
     text_items.extend(prefix)
 
     bbox = canvas.bbox(prefix[-1])
     pw = bbox[2] - bbox[0] if bbox else 0
-    xpos = 14 + pw + 8
+    xpos = S(14) + pw + S(8)
 
     if is_outlined_text(dan_label):
         dan_items = draw_outline_text(xpos, y, dan_label, fill="#000000", outline="#FFFFFF", font=FONT_DAN)
@@ -440,7 +478,7 @@ def update_dan_text(dan_label, dan_numeric):
 
     if not is_loading_text(dan_label) and dan_numeric:
         dan_bbox = canvas.bbox(dan_items[-1])
-        numeric_x = (dan_bbox[2] if dan_bbox else xpos) + 10
+        numeric_x = (dan_bbox[2] if dan_bbox else xpos) + S(10)
         text_items.extend(draw_text(numeric_x, prefix_y, f"({dan_numeric})", "#FFFFFF", FONT_PREFIX))
 
     text_items.extend(draw_ln_label())
@@ -474,8 +512,8 @@ def draw_ln_label():
         rate = current_rate
     label = f"{rate:.2f}x  " + ("LN on" if ln_enabled else "LN off")
     fill = "#FFFFFF" if ln_enabled else "#888888"
-    y = _get_text_y_offset() + 80
-    return draw_text(MODE_WIDTHS[current_mode] - 14, y, label, fill, FONT_SKILLSET, anchor="e")
+    y = _get_text_y_offset() + S(80)
+    return draw_text(S(MODE_WIDTHS[current_mode]) - S(14), y, label, fill, FONT_SKILLSET, anchor="e")
 
 
 def toggle_ln(event=None):
@@ -528,8 +566,8 @@ def set_dan_text(label, numeric):
 # --- Mode switching ---
 
 def _apply_mode():
-    h = MODE_HEIGHTS[current_mode]
-    w = MODE_WIDTHS[current_mode]
+    h = S(MODE_HEIGHTS[current_mode])
+    w = S(MODE_WIDTHS[current_mode])
     root.geometry(f"{w}x{h}")
     canvas.configure(width=w, height=h)
 
@@ -551,6 +589,65 @@ def cycle_mode(event=None):
     print(f"[Mode] Switched to {MODE_NAMES[current_mode]}")
 
 
+# --- Resizing ---
+
+_resize_job = None
+
+
+def _on_configure(event):
+    """Window resized: wait until the drag settles, then rescale the whole UI."""
+    global _resize_job
+    if event.widget is not root:
+        return
+    if _resize_job is not None:
+        root.after_cancel(_resize_job)
+    _resize_job = root.after(150, lambda w=event.width, h=event.height: _apply_window_size(w, h))
+
+
+def _apply_window_size(w, h):
+    global ui_scale, _resize_job
+    _resize_job = None
+    base_w, base_h = MODE_WIDTHS[current_mode], MODE_HEIGHTS[current_mode]
+    # follow whichever side the user dragged more, then keep the window's shape
+    if abs(w - S(base_w)) >= abs(h - S(base_h)):
+        new = w / base_w
+    else:
+        new = h / base_h
+    new = max(UI_SCALE_MIN, min(UI_SCALE_MAX, new))
+    if abs(new - ui_scale) >= 0.01:
+        ui_scale = new
+        _make_fonts()
+        _rebuild_graph()
+        if connection_phase != "ready":
+            _draw_connection_screen()
+        else:
+            update_dan_text(_last_dan_label, _last_dan_numeric)
+        _save_ui_scale()
+    # snap to the shape of the current mode (a no-op when it already fits)
+    target_w, target_h = S(base_w), S(base_h)
+    if (w, h) != (target_w, target_h):
+        root.geometry(f"{target_w}x{target_h}")
+        canvas.configure(width=target_w, height=target_h)
+
+
+def _rebuild_graph():
+    """FastGraph renders at a fixed size, so make a new one at the new scale."""
+    global graph
+    graph.destroy()
+    graph = FastGraph(canvas, S(GRAPH_HEIGHT), S(WINDOW_WIDTH))
+    sd = current_strain_data
+    if sd is not None:
+        graph.set_data(sd[0], sd[1])
+    graph.set_color(current_bar_color)
+    showing = (
+        current_mode == MODE_FULL and connection_phase == "ready" and sd is not None
+        and _last_dan_label not in ("Invalid Beatmap", ".", "..", "...")
+    )
+    if not showing:
+        graph.hide()
+
+
+root.bind("<Configure>", _on_configure)
 root.bind("<Tab>", cycle_mode)
 root.bind("<l>", toggle_ln)
 root.bind("<L>", toggle_ln)
@@ -676,7 +773,7 @@ def handle_state(d):
             if _paused:
                 _paused = False
                 _pause_time_ms = 0
-            root.after(0, graph.clear_all_pause_markers)
+            root.after(0, lambda: graph.clear_all_pause_markers())
 
         elif realtime:
             # quaver_reader reads Quaver's own pause flag, so no guessing from a stalled clock
@@ -790,7 +887,7 @@ def calculation_loop():
             if current_mode == MODE_FULL:
                 root.after(0, lambda _t=t_arr, _d=d_arr: graph.set_data(_t, _d))
                 root.after(0, lambda: graph.set_color(current_bar_color))
-                root.after(0, graph.show)
+                root.after(0, lambda: graph.show())
             set_dan_text(dan_label, dan_numeric)
 
         except Exception as e:
