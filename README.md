@@ -99,6 +99,7 @@ publishes it as a release.
 - [tosu](https://tosu.app) (KotRik, Cherry)
 - The Quaver team, for Quaver (MPL-2.0) and its formats; the Etterna team, for Etterna
 - Microsoft, for ClrMD
+- Vibecoded by Xetten 😎
 
 ## License
 
