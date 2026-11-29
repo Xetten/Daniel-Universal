@@ -2,7 +2,7 @@
 
 Etterna has no API and its memory layout changes between builds, but its themes run Lua, so
 Daniel adds an actor to the _fallback theme's system layer (on top of every screen, in every
-theme). Ten times a second the actor compares the selected song, chart, rate and screen, and the
+theme). Once a second the actor compares the selected song, chart, rate and screen, and the
 song position, with what it last wrote (in memory, no disk access). It writes
 Save/daniel_bridge.txt only when one of them changes: a new map, chart, rate or screen, or the
 song starting, pausing, resuming or jumping. Between writes Daniel moves the song time forward
@@ -30,8 +30,8 @@ BACKUP_SUFFIX = ".daniel-backup"
 BRIDGE_FILE = "daniel_bridge.txt"
 MARK_BEGIN = "-- DANIEL-BRIDGE BEGIN"
 MARK_END = "-- DANIEL-BRIDGE END"
-# v3: writes only when something changes (v2 wrote twenty times a second)
-BRIDGE_VERSION = "3"
+# v4: checks once a second, writes only on changes (v3 checked 10x a second, v2 wrote 20x)
+BRIDGE_VERSION = "4"
 
 BRIDGE_ACTOR = """    Def.ActorFrame {
         Name = "DanielBridge",
@@ -83,7 +83,7 @@ BRIDGE_ACTOR = """    Def.ActorFrame {
                     write(state .. "\\ntime=" .. pos .. "\\nmoving=" .. (moving and "1" or "0"))
                 end
             end)
-            self:SetUpdateFunctionInterval(0.1)
+            self:SetUpdateFunctionInterval(1)
         end,
     },
 """
