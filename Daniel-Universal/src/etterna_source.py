@@ -2,8 +2,11 @@
 
 Etterna has no API and its memory layout changes between builds, but its themes run Lua, so
 Daniel adds an actor to the _fallback theme's system layer (on top of every screen, in every
-theme). The actor writes the selected song file, chart, rate, song time and screen to
-Save/daniel_bridge.txt twenty times a second.
+theme). Ten times a second the actor compares the selected song, chart, rate and screen, and the
+song position, with what it last wrote (in memory, no disk access). It writes
+Save/daniel_bridge.txt only when one of them changes: a new map, chart, rate or screen, or the
+song starting, pausing, resuming or jumping. Between writes Daniel moves the song time forward
+itself from the last position, the file's write time and the rate.
 
 The original layer file is kept next to it as "<name>.daniel-backup". Etterna loads theme
 files when it starts, so the bridge works from the next start after it is installed.
@@ -27,18 +30,27 @@ BACKUP_SUFFIX = ".daniel-backup"
 BRIDGE_FILE = "daniel_bridge.txt"
 MARK_BEGIN = "-- DANIEL-BRIDGE BEGIN"
 MARK_END = "-- DANIEL-BRIDGE END"
-BRIDGE_VERSION = "2"
-# the bridge writes at least every half second; older than this means it is not running
-STALE_S = 3.0
+# v3: writes only when something changes (v2 wrote twenty times a second)
+BRIDGE_VERSION = "3"
 
 BRIDGE_ACTOR = """    Def.ActorFrame {
         Name = "DanielBridge",
         InitCommand = function(self)
-            local last, last_write = "", 0
+            -- what was last written, kept in memory so nothing is written twice
+            local last_state, last_pos, moving = nil, nil, false
+            local anchor_pos, anchor_clock, anchor_rate = 0, 0, 1
             local function get(f)
                 local ok, v = pcall(f)
                 if ok and v ~= nil then return tostring(v) end
                 return ""
+            end
+            local function write(body)
+                local f = RageFileUtil.CreateRageFile()
+                if f:Open("Save/""" + BRIDGE_FILE + """", 2) then
+                    f:Write(body .. "\\nend=1\\n")
+                    f:Close()
+                end
+                f:destroy()
             end
             self:SetUpdateFunction(function()
                 local song = GAMESTATE:GetCurrentSong()
@@ -49,27 +61,29 @@ BRIDGE_ACTOR = """    Def.ActorFrame {
                 if rate == "" then
                     rate = get(function() return GAMESTATE:GetSongOptionsObject("ModsLevel_Preferred"):MusicRate() end)
                 end
-                local body = table.concat({
+                local state = table.concat({
                     "path=" .. (song and get(function() return song:GetSongFilePath() end) or ""),
                     "stepstype=" .. (steps and get(function() return steps:GetStepsType() end) or ""),
                     "difficulty=" .. (steps and get(function() return steps:GetDifficulty() end) or ""),
                     "description=" .. (steps and get(function() return steps:GetDescription() end) or ""),
                     "rate=" .. rate,
-                    "time=" .. get(function() return GAMESTATE:GetSongPosition():GetMusicSeconds() end),
                     "screen=" .. (top and get(function() return top:GetName() end) or ""),
                 }, "\\n")
                 local now = GetTimeSinceStart()
-                if body ~= last or now - last_write > 0.5 then
-                    last, last_write = body, now
-                    local f = RageFileUtil.CreateRageFile()
-                    if f:Open("Save/""" + BRIDGE_FILE + """", 2) then
-                        f:Write(body .. "\\nend=1\\n")
-                        f:Close()
-                    end
-                    f:destroy()
+                local pos = tonumber(get(function() return GAMESTATE:GetSongPosition():GetMusicSeconds() end)) or 0
+                local now_moving = last_pos ~= nil and math.abs(pos - last_pos) > 0.0001
+                last_pos = pos
+                -- where the song should be if it kept going as last written; off by more than
+                -- 0.1 s means a pause, restart or seek
+                local expected = anchor_pos
+                if moving then expected = anchor_pos + (now - anchor_clock) * anchor_rate end
+                if state ~= last_state or now_moving ~= moving or math.abs(expected - pos) > 0.1 then
+                    last_state, moving = state, now_moving
+                    anchor_pos, anchor_clock, anchor_rate = pos, now, tonumber(rate) or 1
+                    write(state .. "\\ntime=" .. pos .. "\\nmoving=" .. (moving and "1" or "0"))
                 end
             end)
-            self:SetUpdateFunctionInterval(0.05)
+            self:SetUpdateFunctionInterval(0.1)
         end,
     },
 """
@@ -77,8 +91,8 @@ BRIDGE_ACTOR = """    Def.ActorFrame {
 
 # --- Finding Etterna ---
 
-def _running_exe_path():
-    """Full path of a running Etterna, "" if running but unknown, or None."""
+def _etterna_process():
+    """(exe path or "", start time as Unix seconds or None) of a running Etterna, or None."""
     if IS_WINDOWS:
         import ctypes
         from ctypes import wintypes
@@ -115,15 +129,21 @@ def _running_exe_path():
             return None
         handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return ""
+            return "", None
+        path, started = "", None
         try:
             buf = ctypes.create_unicode_buffer(1024)
             size = wintypes.DWORD(len(buf))
             if k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                return buf.value
+                path = buf.value
+            # FILETIMEs: 100 ns steps since 1601
+            created, ended, kern, user = (ctypes.c_ulonglong() for _ in range(4))
+            if k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(ended),
+                                   ctypes.byref(kern), ctypes.byref(user)):
+                started = created.value / 1e7 - 11644473600.0
         finally:
             k32.CloseHandle(handle)
-        return ""
+        return path, started
 
     for comm in glob.glob("/proc/[0-9]*/comm"):
         try:
@@ -132,10 +152,15 @@ def _running_exe_path():
         except OSError:
             continue
         if name.lower() in ("etterna", "etterna.exe"):
+            proc = os.path.dirname(comm)
             try:
-                return os.readlink(os.path.join(os.path.dirname(comm), "exe"))
+                started = os.stat(proc).st_ctime
             except OSError:
-                return ""
+                started = None
+            try:
+                return os.readlink(os.path.join(proc, "exe")), started
+            except OSError:
+                return "", started
     return None
 
 
@@ -253,14 +278,17 @@ class EtternaReader:
     def __init__(self):
         self.game_dir = None
         self.save_dirs = []
+        self.started = None           # when this Etterna started (Unix seconds)
         self.note = None              # shown under "waiting for a map" when there is something to do
         self._last_alive_check = 0.0
         self._last_time = 0.0
+        self._cache = (None, 0.0, None)  # (path, mtime, parsed) of the last bridge file read
 
     def attach(self):
-        exe = _running_exe_path()
-        if exe is None:
+        proc = _etterna_process()
+        if proc is None:
             return False
+        exe, self.started = proc
         game_dir = find_etterna_dir(exe)
         if game_dir is None:
             print("[Etterna] Etterna is running but its folder was not found; set ETTERNA_DIR.")
@@ -286,6 +314,7 @@ class EtternaReader:
         self.game_dir = None
 
     def _bridge(self):
+        """(fields, write time) of the newest bridge file written by this Etterna, or None."""
         best = None
         for d in self.save_dirs:
             p = os.path.join(d, BRIDGE_FILE)
@@ -295,10 +324,16 @@ class EtternaReader:
                 continue
             if best is None or mt > best[0]:
                 best = (mt, p)
-        if best is None or time.time() - best[0] > STALE_S:
+        if best is None:
             return None
+        mt, p = best
+        # the bridge writes once when Etterna starts, so an older file is from an earlier run
+        if self.started is not None and mt < self.started - 2.0:
+            return None
+        if self._cache[0] == p and self._cache[1] == mt:
+            return self._cache[2], mt
         try:
-            with open(best[1], encoding="utf-8", errors="replace") as fh:
+            with open(p, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError:
             return None
@@ -309,7 +344,8 @@ class EtternaReader:
             k, sep, v = line.partition("=")
             if sep:
                 d[k.strip()] = v.strip()
-        return d
+        self._cache = (p, mt, d)
+        return d, mt
 
     def _real_path(self, vpath):
         """'/Songs/Pack/Song/x.sm' -> a file on disk."""
@@ -342,30 +378,34 @@ class EtternaReader:
         now = time.monotonic()
         if now - self._last_alive_check >= 1.0:
             self._last_alive_check = now
-            if _running_exe_path() is None:
+            if _etterna_process() is None:
                 self.detach()
                 return None
 
-        b = self._bridge()
-        if b is None or not b.get("path"):
+        got = self._bridge()
+        if got is None or not got[0].get("path"):
             return {"folders": {"songs": "", "beatmap": None}, "files": {"beatmap": None}}
+        b, written = got
         self.note = None
 
+        try:
+            rate = float(b.get("rate") or 1.0)
+        except ValueError:
+            rate = 1.0
         screen = b.get("screen", "")
         try:
             t = float(b.get("time") or 0.0) * 1000.0
         except ValueError:
             t = 0.0
         if "Gameplay" in screen:
+            # the song kept going since the last write (the bridge writes again if it stops)
+            if b.get("moving") == "1":
+                t += max(0.0, time.time() - written) * rate * 1000.0
             self._last_time = t
         elif "Evaluation" in screen:
             t = self._last_time  # keep the graph full on the results screen
         else:
             t = 0.0
-        try:
-            rate = float(b.get("rate") or 1.0)
-        except ValueError:
-            rate = 1.0
 
         folder, file = os.path.split(self._real_path(b["path"]))
         return {
