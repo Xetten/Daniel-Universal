@@ -25,7 +25,7 @@ of Lua (the language Etterna's themes are written in) to one theme file:
 small text file, `Etterna/Save/daniel_bridge.txt`, and Daniel reads that file. It only writes when
 something changes (you pick another map, chart or rate, change screen, or the song starts, pauses,
 resumes or restarts), not every frame: between writes Daniel works out the song time itself. To
-notice changes it compares a few values in memory ten times a second, which costs next to nothing.
+notice changes it compares a few values in memory once a second, which costs next to nothing.
 That is all it does.
 
 **What it does not do:** it does not touch your scores, profile, songs or settings, does not change
