@@ -21,9 +21,12 @@ Etterna has no way for other programs to ask which map is selected, so Daniel ad
 of Lua (the language Etterna's themes are written in) to one theme file:
 `Etterna/Themes/_fallback/BGAnimations/ScreenSystemLayer error.lua`.
 
-**What it does:** twenty times a second it writes the selected song file, chart, rate, song time
-and screen name to a text file, `Etterna/Save/daniel_bridge.txt`. Daniel reads that file. That is
-all it does.
+**What it does:** it writes the selected song file, chart, rate, screen name and song position to a
+small text file, `Etterna/Save/daniel_bridge.txt`, and Daniel reads that file. It only writes when
+something changes (you pick another map, chart or rate, change screen, or the song starts, pauses,
+resumes or restarts), not every frame: between writes Daniel works out the song time itself. To
+notice changes it compares a few values in memory ten times a second, which costs next to nothing.
+That is all it does.
 
 **What it does not do:** it does not touch your scores, profile, songs or settings, does not change
 how Etterna looks or plays, and does not connect to the internet or send anything anywhere.
@@ -97,7 +100,8 @@ publishes it as a release.
 - TheBagelOfMan, for [Daniel](https://github.com/TheBagelOfMan/Daniel) and XDC1
 - LeoBlackMT, for the benchmark and the osu! memory reading approach
 - [tosu](https://tosu.app) (KotRik, Cherry)
-- Vibecoded by Xetten 😎
+- The Quaver team, for Quaver (MPL-2.0) and its formats; the Etterna team, for Etterna
+- Microsoft, for ClrMD
 
 ## License
 
