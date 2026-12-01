@@ -84,26 +84,50 @@ PREFIX_FILL = "#FFFFFF"
 
 FONT_SCALE = float(os.environ.get("DANIEL_FONT_SCALE", "1.0" if os.name == "nt" else "0.67"))
 
-# The window can be resized: everything (text, graph, layout) is drawn at ui_scale times the sizes
-# above, and the window keeps its shape. The last size is remembered between runs.
+# The window is a normal window: the user can resize it freely from any edge and the app never
+# resizes it. Everything (text, graph, layout) is drawn at ui_scale times the sizes above, where
+# ui_scale is the largest scale that fits the window. The last window size is remembered.
 UI_SCALE_MIN = 0.5
 UI_SCALE_MAX = 3.0
 SETTINGS_PATH = os.path.join(os.path.expanduser("~"), ".daniel_quaver.json")
 
 
-def _load_ui_scale():
+def _load_settings():
     try:
         with open(SETTINGS_PATH, encoding="utf-8") as fh:
-            s = float(json.load(fh).get("ui_scale", 1.0))
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _load_ui_scale():
+    try:
+        s = float(_load_settings().get("ui_scale", 1.0))
         return max(UI_SCALE_MIN, min(UI_SCALE_MAX, s))
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError):
         return 1.0
+
+
+def _load_window_size():
+    try:
+        w, h = _load_settings().get("window_size")
+        w, h = int(w), int(h)
+        return (w, h) if w >= 150 and h >= 40 else None
+    except (ValueError, TypeError):
+        return None
+
+
+_saved_window_size = None
 
 
 def _save_ui_scale():
     try:
         with open(SETTINGS_PATH, "w", encoding="utf-8") as fh:
-            json.dump({"ui_scale": round(ui_scale, 3)}, fh)
+            data = {"ui_scale": round(ui_scale, 3)}
+            if _saved_window_size:
+                data["window_size"] = list(_saved_window_size)
+            json.dump(data, fh)
     except OSError:
         pass
 
@@ -228,7 +252,11 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
 root.title("Daniel-Universal")
-root.geometry(f"{S(WINDOW_WIDTH)}x{S(FULL_HEIGHT)}")
+_saved_window_size = _load_window_size()
+if _saved_window_size:
+    root.geometry(f"{_saved_window_size[0]}x{_saved_window_size[1]}")
+else:
+    root.geometry(f"{S(WINDOW_WIDTH)}x{S(FULL_HEIGHT)}")
 root.resizable(True, True)
 root.minsize(150, 40)
 root.configure(bg=BG_COLOR)
@@ -430,7 +458,8 @@ def draw_accent_bar():
     if accent_bar:
         canvas.delete(accent_bar)
     h = S(MODE_HEIGHTS[current_mode])
-    accent_bar = canvas.create_rectangle(0, 0, max(2, S(6)), h, fill=current_bar_color, outline="")
+    # the strip on the left stays black (it used to take the dan's color)
+    accent_bar = canvas.create_rectangle(0, 0, max(2, S(6)), h, fill=BG_COLOR, outline="")
     return accent_bar
 
 
@@ -442,12 +471,10 @@ def fade_items(text_item, bar_item, start_color, end_color, steps=14):
         if i < steps:
             color = lerp_color(start_color, end_color, i / steps)
             canvas.itemconfig(text_item, fill=color)
-            canvas.itemconfig(bar_item, fill=color)
             current_bar_color = color
             root.after(15, lambda: _step(i + 1))
         else:
             canvas.itemconfig(text_item, fill=end_color)
-            canvas.itemconfig(bar_item, fill=end_color)
             current_bar_color = end_color
             if current_mode == MODE_FULL:
                 graph.set_color(end_color)
@@ -519,7 +546,6 @@ def update_dan_text(dan_label, dan_numeric):
     if not is_loading_text(dan_label) and not is_outlined_text(dan_label):
         fade_items(dan_items[-1], bar, current_bar_color, new_bar_color)
     else:
-        canvas.itemconfig(bar, fill=new_bar_color)
         current_bar_color = new_bar_color
         if not is_outlined_text(dan_label):
             canvas.itemconfig(dan_items[-1], fill=fill)
@@ -594,10 +620,10 @@ def set_dan_text(label, numeric):
 # --- Mode switching ---
 
 def _apply_mode():
-    h = S(MODE_HEIGHTS[current_mode])
-    w = S(MODE_WIDTHS[current_mode])
-    root.geometry(f"{w}x{h}")
-    canvas.configure(width=w, height=h)
+    # the window keeps its size: only the scale of what is drawn inside it changes
+    if _fit_scale(root.winfo_width(), root.winfo_height()):
+        _rebuild_graph()
+        _save_ui_scale()
 
     if current_mode == MODE_FULL:
         graph.show()
@@ -632,30 +658,33 @@ def _on_configure(event):
     _resize_job = root.after(150, lambda w=event.width, h=event.height: _apply_window_size(w, h))
 
 
-def _apply_window_size(w, h):
-    global ui_scale, _resize_job
-    _resize_job = None
+def _fit_scale(w, h):
+    """Set ui_scale to the largest scale at which the current mode fits in w x h. True if it changed."""
+    global ui_scale
+    if w <= 1 or h <= 1:
+        return False
     base_w, base_h = MODE_WIDTHS[current_mode], MODE_HEIGHTS[current_mode]
-    # follow whichever side the user dragged more, then keep the window's shape
-    if abs(w - S(base_w)) >= abs(h - S(base_h)):
-        new = w / base_w
-    else:
-        new = h / base_h
-    new = max(UI_SCALE_MIN, min(UI_SCALE_MAX, new))
-    if abs(new - ui_scale) >= 0.01:
-        ui_scale = new
-        _make_fonts()
+    new = max(UI_SCALE_MIN, min(UI_SCALE_MAX, w / base_w, h / base_h))
+    if abs(new - ui_scale) < 0.01:
+        return False
+    ui_scale = new
+    _make_fonts()
+    return True
+
+
+def _apply_window_size(w, h):
+    """The user resized the window: redraw at the scale that fits. The window itself is left alone."""
+    global _resize_job, _saved_window_size
+    _resize_job = None
+    if root.state() == "normal":
+        _saved_window_size = (w, h)
+    if _fit_scale(w, h):
         _rebuild_graph()
         if connection_phase != "ready":
             _draw_connection_screen()
         else:
             update_dan_text(_last_dan_label, _last_dan_numeric)
-        _save_ui_scale()
-    # snap to the shape of the current mode (a no-op when it already fits)
-    target_w, target_h = S(base_w), S(base_h)
-    if (w, h) != (target_w, target_h):
-        root.geometry(f"{target_w}x{target_h}")
-        canvas.configure(width=target_w, height=target_h)
+    _save_ui_scale()
 
 
 def _rebuild_graph():
